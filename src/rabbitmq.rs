@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
-use lapin::{Connection, ConnectionProperties, uri::AMQPUri};
+use lapin::{Connection, ConnectionProperties, ExchangeKind, uri::AMQPUri};
 use lapin::{
-    options::{BasicAckOptions, BasicConsumeOptions, BasicRejectOptions, QueueDeclareOptions},
+    options::{
+        BasicAckOptions, BasicConsumeOptions, BasicRejectOptions, ExchangeDeclareOptions,
+        QueueBindOptions, QueueDeclareOptions,
+    },
     types::FieldTable,
 };
 use tokio_stream::StreamExt;
@@ -96,6 +99,35 @@ pub(crate) async fn consume_queue_message(
         )
         .await?;
 
+    // Exchange + coda di Notifications + binding (idempotente)
+    channel
+        .exchange_declare(
+            "tickets-events".into(),
+            ExchangeKind::Direct,
+            ExchangeDeclareOptions {
+                durable: true,
+                ..Default::default()
+            },
+            FieldTable::default(),
+        )
+        .await?;
+    channel
+        .queue_declare(
+            "notifications.ticket-issued".into(),
+            QueueDeclareOptions::durable(),
+            FieldTable::default(),
+        )
+        .await?;
+    channel
+        .queue_bind(
+            "notifications.ticket-issued".into(),
+            "tickets-events".into(),
+            "tickets.issued".into(),
+            QueueBindOptions::default(),
+            FieldTable::default(),
+        )
+        .await?;
+
     let publisher = connection.create_channel().await?;
     publisher
         .confirm_select(lapin::options::ConfirmSelectOptions::default())
@@ -114,8 +146,6 @@ pub(crate) async fn consume_queue_message(
 
     while let Some(delivery) = consumer.next().await {
         let delivery = delivery?;
-
-        println!("received payload: {}", String::from_utf8_lossy(&delivery.data));
 
         // STORAGE NEL DB
 
