@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use lapin::{Connection, ConnectionProperties, ExchangeKind, uri::AMQPUri};
 use lapin::{
@@ -15,6 +15,9 @@ use uuid::Uuid;
 
 use crate::repository::{StoreError, TicketRepository};
 use crate::store::PgTickets;
+
+/// Attesa prima di riprovare, dopo un errore temporaneo o una connessione persa.
+const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 pub(crate) async fn connect() -> Result<Connection, Box<dyn std::error::Error + Send + Sync>> {
     let mut uri = AMQPUri::default();
@@ -71,7 +74,34 @@ async fn publish_pending_tickets_issued(
     Ok(())
 }
 
-pub(crate) async fn consume_queue_message(
+/// Consuma gli ordini finché il servizio è acceso. Se RabbitMQ, RustFS o il database non
+/// rispondono, aspetta e riparte con una connessione nuova: i messaggi senza ack tornano in coda.
+pub(crate) async fn run_consumer(mut connection: Connection, repository: Arc<PgTickets>) {
+    loop {
+        match consume_queue_message(&connection, Arc::clone(&repository)).await {
+            Ok(()) => tracing::warn!("RabbitMQ consumer stopped: the queue was closed"),
+            Err(err) => tracing::error!("RabbitMQ consumer stopped: {err}"),
+        }
+
+        // Se la connessione è già caduta la chiusura fallisce, e va bene così
+        let _ = connection.close(200, "consumer restart".into()).await;
+        connection = reconnect().await;
+    }
+}
+
+async fn reconnect() -> Connection {
+    loop {
+        tracing::info!("RabbitMQ consumer restarts in {} s", RETRY_DELAY.as_secs());
+        tokio::time::sleep(RETRY_DELAY).await;
+
+        match connect().await {
+            Ok(connection) => return connection,
+            Err(err) => tracing::error!("cannot connect to RabbitMQ: {err}"),
+        }
+    }
+}
+
+async fn consume_queue_message(
     connection: &Connection,
     repository: Arc<PgTickets>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -146,7 +176,7 @@ pub(crate) async fn consume_queue_message(
         )
         .await?;
 
-    println!("Listening on {queue}");
+    tracing::info!("Listening on {queue}");
 
     while let Some(delivery) = consumer.next().await {
         let delivery = delivery?;
@@ -202,10 +232,11 @@ where
         Err(err) => {
             tracing::error!("cannot process the order message: {err}");
 
-            let requeue = matches!(
-                err.downcast_ref::<StoreError>(),
-                Some(StoreError::QrUploadFailed(_))
-            );
+            // Un errore temporaneo rimette l'ordine in coda e fa ripartire il consumer dopo
+            // l'attesa. Gli altri fallirebbero sempre, quindi il messaggio viene scartato.
+            let requeue = err
+                .downcast_ref::<StoreError>()
+                .is_some_and(StoreError::is_temporary);
 
             delivery.reject(BasicRejectOptions { requeue }).await?;
 
