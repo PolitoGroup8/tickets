@@ -7,7 +7,19 @@ use crate::domain::{NewTicket, PaidOrder, PaidOrderLine, TicketStatus};
 pub enum StoreError {
     Failed(String),
     QrUploadFailed(String),
+    /// The database cannot be reached, or cannot answer now.
+    Unavailable(String),
     OrderAlreadyExists,
+}
+
+impl StoreError {
+    /// True when the same operation can succeed later: the order must stay in the queue.
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self,
+            StoreError::QrUploadFailed(_) | StoreError::Unavailable(_)
+        )
+    }
 }
 
 impl std::fmt::Display for StoreError {
@@ -15,6 +27,7 @@ impl std::fmt::Display for StoreError {
         match self {
             StoreError::Failed(msg) => write!(f, "{msg}"),
             StoreError::QrUploadFailed(msg) => write!(f, "QR upload failed: {msg}"),
+            StoreError::Unavailable(msg) => write!(f, "Database unavailable: {msg}"),
             StoreError::OrderAlreadyExists => write!(f, "Order already exists"),
         }
     }

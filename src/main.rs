@@ -65,13 +65,12 @@ async fn main() {
         eprint!("Cannot connect to RabbitMQ: {err}");
         std::process::exit(1);
     });
-    print!("Connected to RabbitMQ");
+    tracing::info!("Connected to RabbitMQ");
 
-    tokio::spawn(async move {
-        if let Err(err) = rabbitmq::consume_queue_message(&rabbitmq_connection, consumer_repository).await {
-            eprintln!("RabbitMQ consumer stopped: {err}");
-        }
-    });
+    tokio::spawn(rabbitmq::run_consumer(
+        rabbitmq_connection,
+        consumer_repository,
+    ));
 
     let app = Router::new()
         .route("/health", get(health))

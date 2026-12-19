@@ -8,7 +8,31 @@ use crate::repository::{
 
 impl From<sqlx::Error> for StoreError {
     fn from(e: sqlx::Error) -> StoreError {
-        StoreError::Failed(e.to_string())
+        if is_unavailable(&e) {
+            StoreError::Unavailable(e.to_string())
+        } else {
+            StoreError::Failed(e.to_string())
+        }
+    }
+}
+
+/// True when the problem is the database and not the statement, so trying again makes sense.
+fn is_unavailable(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::Protocol(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::WorkerCrashed => true,
+        // Classes of PostgreSQL errors: 08 connection, 40 transaction to repeat (deadlock),
+        // 53 resources exhausted, 57 shutdown or start in progress
+        sqlx::Error::Database(db) => db.code().is_some_and(|code| {
+            ["08", "40", "53", "57"]
+                .iter()
+                .any(|class| code.starts_with(class))
+        }),
+        _ => false,
     }
 }
 
@@ -295,6 +319,38 @@ mod tests {
             .unwrap();
 
         assert!(ticket.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_database_is_temporary_and_a_wrong_statement_is_not() {
+        use testcontainers_modules::{
+            postgres::Postgres as PostgresImage,
+            testcontainers::{ImageExt, runners::AsyncRunner},
+        };
+
+        let db = PostgresImage::default()
+            .with_tag("17")
+            .start()
+            .await
+            .unwrap();
+        let port = db.get_host_port_ipv4(5432).await.unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(2))
+            .connect(&format!(
+                "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
+            ))
+            .await
+            .unwrap();
+        let repository = PgTickets::new(pool);
+
+        // The migrations did not run: the table does not exist, and trying again is useless
+        let missing_table = repository.find_by_order_id("order-1").await.err().unwrap();
+        assert!(!missing_table.is_temporary(), "{missing_table}");
+
+        db.stop().await.unwrap();
+
+        let unreachable = repository.find_by_order_id("order-1").await.err().unwrap();
+        assert!(unreachable.is_temporary(), "{unreachable}");
     }
 
     #[tokio::test]

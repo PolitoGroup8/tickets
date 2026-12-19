@@ -132,6 +132,10 @@ L’esempio riprende l’ordine e i due biglietti della prova sopra.
 
 ### Ritenti
 
-Se un caricamento fallisce, Tickets ritenta usando la stessa chiave del file. Pubblica l’evento quando tutti i PNG sono pronti.
+Se RustFS, RabbitMQ o il database non rispondono, l'ordine resta in `tickets.order-paid`. Tickets aspetta 5 secondi, riapre la connessione e riprova, finché il servizio torna disponibile. Non serve riavviarlo.
+
+Se il caricamento di un QR fallisce, la transazione viene annullata: al tentativo successivo Tickets crea biglietti e QR nuovi. Pubblica l’evento quando tutti i PNG sono pronti.
+
+Un messaggio che fallirebbe sempre, per esempio un JSON sbagliato, viene scartato e l'errore resta nel log.
 
 Se Tickets ritenta la pubblicazione, riusa lo stesso `eventId`. Notifications usa quell’ID per riconoscere la riconsegna e accodare la mail una sola volta.
