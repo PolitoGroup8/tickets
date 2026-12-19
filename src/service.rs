@@ -26,6 +26,7 @@ struct IssuedTicket {
 
 pub(crate) async fn issue_tickets<Fut>(
     paid_order: PaidOrder,
+    correlation_id: &str,
     repository: &PgTickets,
     upload_qr: impl Fn(String, Uuid) -> Fut,
 ) -> Result<Vec<NewTicket>, StoreError>
@@ -81,6 +82,7 @@ where
 
     let event = crate::events::tickets_issued_event(
         &event_id.to_string(),
+        correlation_id,
         chrono::Utc::now(),
         &order.order_id,
         &order.customer_email,
@@ -118,6 +120,7 @@ async fn load_existing_tickets(
 
 pub(crate) async fn issue_tickets_from_message<Fut>(
     body: &[u8],
+    correlation_id: &str,
     repository: &PgTickets,
     upload_qr: impl Fn(String, Uuid) -> Fut,
 ) -> Result<(String, Vec<NewTicket>), Box<dyn std::error::Error + Send + Sync>>
@@ -127,7 +130,7 @@ where
     let OrderMessage::OrderPaid { data } = serde_json::from_slice(body)?;
 
     let order_id = data.order_id.clone();
-    let tickets = issue_tickets(data, repository, upload_qr).await?;
+    let tickets = issue_tickets(data, correlation_id, repository, upload_qr).await?;
     Ok((order_id, tickets))
 }
 

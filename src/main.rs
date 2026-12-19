@@ -7,6 +7,7 @@ use sqlx::postgres::PgPoolOptions;
 use crate::store::PgTickets;
 
 mod config;
+mod correlation;
 mod db;
 mod domain;
 mod errors;
@@ -72,7 +73,10 @@ async fn main() {
         }
     });
 
-    let app = Router::new().route("/health", get(health)).with_state(pool);
+    let app = Router::new()
+        .route("/health", get(health))
+        .layer(axum::middleware::from_fn(correlation::middleware))
+        .with_state(pool);
 
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], cfg.port));
     let listener = tokio::net::TcpListener::bind(addr)
