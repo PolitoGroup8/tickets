@@ -1,7 +1,8 @@
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 use lapin::{Connection, ConnectionProperties, ExchangeKind, uri::AMQPUri};
 use lapin::{
+    message::Delivery,
     options::{
         BasicAckOptions, BasicConsumeOptions, BasicRejectOptions, ExchangeDeclareOptions,
         QueueBindOptions, QueueDeclareOptions,
@@ -9,6 +10,8 @@ use lapin::{
     types::FieldTable,
 };
 use tokio_stream::StreamExt;
+use tracing::Instrument;
+use uuid::Uuid;
 
 use crate::repository::{StoreError, TicketRepository};
 use crate::store::PgTickets;
@@ -62,6 +65,7 @@ async fn publish_pending_tickets_issued(
     if let Some((event_id, payload)) = repository.find_pending_tickets_issued(order_id).await? {
         publish_tickets_issued(channel, &payload).await?;
         repository.mark_tickets_issued_published(event_id).await?;
+        tracing::info!("TICKETS_ISSUED published: eventId={event_id}, orderId={order_id}");
     }
 
     Ok(())
@@ -147,42 +151,68 @@ pub(crate) async fn consume_queue_message(
     while let Some(delivery) = consumer.next().await {
         let delivery = delivery?;
 
-        // STORAGE NEL DB
+        // Da qui ogni riga di log di questo messaggio mostra il suo correlation ID
+        let correlation_id = crate::correlation::from_message(&delivery.data);
+        let span = crate::correlation::span(&correlation_id);
 
-        match crate::service::issue_tickets_from_message(&delivery.data, &repository, &upload_qr)
-            .await
-        {
-            Ok((order_id, tickets)) => {
-                println!("{tickets:#?}");
+        handle_order_paid(&delivery, &correlation_id, &publisher, &repository, &upload_qr)
+            .instrument(span)
+            .await?;
+    }
 
-                if let Err(err) =
-                    publish_pending_tickets_issued(&publisher, &repository, &order_id).await
-                {
-                    delivery
-                        .reject(BasicRejectOptions { requeue: true })
-                        .await?;
-                    return Err(err);
-                }
+    Ok(())
+}
 
-                delivery.ack(BasicAckOptions::default()).await?;
+async fn handle_order_paid<Fut>(
+    delivery: &Delivery,
+    correlation_id: &str,
+    publisher: &lapin::Channel,
+    repository: &PgTickets,
+    upload_qr: impl Fn(String, Uuid) -> Fut,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    Fut: Future<Output = Result<(), StoreError>>,
+{
+    // STORAGE NEL DB
+
+    match crate::service::issue_tickets_from_message(
+        &delivery.data,
+        correlation_id,
+        repository,
+        upload_qr,
+    )
+    .await
+    {
+        Ok((order_id, tickets)) => {
+            tracing::info!("ORDER_PAID handled: orderId={order_id}, {} ticket(s)", tickets.len());
+            tracing::debug!("{tickets:#?}");
+
+            // I TICKET GENERATI LI RIMANDIAMO SULLA CODA
+            if let Err(err) = publish_pending_tickets_issued(publisher, repository, &order_id).await
+            {
+                tracing::error!("cannot publish TICKETS_ISSUED: orderId={order_id}, {err}");
+                delivery
+                    .reject(BasicRejectOptions { requeue: true })
+                    .await?;
+                return Err(err);
             }
-            Err(err) => {
-                let requeue = matches!(
-                    err.downcast_ref::<StoreError>(),
-                    Some(StoreError::QrUploadFailed(_))
-                );
 
-                delivery.reject(BasicRejectOptions { requeue }).await?;
+            delivery.ack(BasicAckOptions::default()).await?;
+        }
+        Err(err) => {
+            tracing::error!("cannot process the order message: {err}");
 
-                if requeue {
-                    return Err(err);
-                }
+            let requeue = matches!(
+                err.downcast_ref::<StoreError>(),
+                Some(StoreError::QrUploadFailed(_))
+            );
 
-                eprintln!("Cannot process order message: {err}");
+            delivery.reject(BasicRejectOptions { requeue }).await?;
+
+            if requeue {
+                return Err(err);
             }
         }
-
-        // I TICKET GENERATI LI RIMANDIAMO SULLA CODA
     }
 
     Ok(())

@@ -15,6 +15,7 @@ Usa un `orderId` nuovo per ogni prova manuale. La tabella `ticket_meta` accetta 
 ```json
 {
   "type": "ORDER_PAID",
+  "correlationId": "acquisto-prova-1",
   "version": 1,
   "data": {
     "orderId": "ordine-1",
@@ -48,7 +49,7 @@ Usa un `orderId` nuovo per ogni prova manuale. La tabella `ticket_meta` accetta 
 
 ### Risultato atteso
 
-Tickets salva due biglietti e li stampa nel terminale. I posti `E14` ed `E15` sono entrambi `Unscanned`. PostgreSQL assegna gli UUID durante il salvataggio, quindi quelli qui sotto sono solo esempi.
+Tickets salva due biglietti e scrive nel log l'ordine e il numero di biglietti. Con `RUST_LOG=debug` stampa anche i biglietti. I posti `E14` ed `E15` sono entrambi `Unscanned`. PostgreSQL assegna gli UUID durante il salvataggio, quindi quelli qui sotto sono solo esempi.
 
 ```text
 [
@@ -71,6 +72,17 @@ Tickets salva due biglietti e li stampa nel terminale. I posti `E14` ed `E15` so
 ]
 ```
 
+## Correlation ID
+
+Il correlation ID è un codice che segue un acquisto nei log di tutti i servizi. Tickets usa le stesse convenzioni di Notifications.
+
+- **`ORDER_PAID`**: Tickets legge il campo `correlationId`, accanto a `type`. Se manca o non è valido ne crea uno nuovo, e l'ordine viene elaborato lo stesso. Sono accettati da 1 a 100 caratteri tra lettere, cifre, `.`, `_` e `-`.
+- **Log**: le righe scritte durante l'elaborazione mostrano `correlation{id=...}`.
+- **`TICKETS_ISSUED`**: lo stesso valore è nel campo `correlationId`. È salvato nell'outbox con il resto dell'evento, quindi resta uguale se la pubblicazione viene ritentata.
+- **HTTP**: Tickets legge l'header `X-Correlation-Id`, o lo crea, e lo rimanda nella risposta.
+
+Non serve a riconoscere i duplicati: per quello ci sono `orderId` ed `eventId`.
+
 ## Notifiche con i QR in allegato
 
 Flusso concordato da implementare.
@@ -90,6 +102,7 @@ L’esempio riprende l’ordine e i due biglietti della prova sopra.
 ```json
 {
   "eventId": "85fb487d-28ce-4e47-a525-236fa564895a",
+  "correlationId": "acquisto-prova-1",
   "type": "TICKETS_ISSUED",
   "version": 1,
   "producer": "tickets",

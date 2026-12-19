@@ -342,7 +342,7 @@ mod tests {
         }"#;
 
         let failed =
-            crate::service::issue_tickets_from_message(payload, &repository, |_, _| async {
+            crate::service::issue_tickets_from_message(payload, "corr-1", &repository, |_, _| async {
                 Err(StoreError::Failed("QR upload failed".into()))
             })
             .await;
@@ -358,7 +358,7 @@ mod tests {
 
         let uploaded = std::sync::Mutex::new(Vec::new());
         let (_, generated) =
-            crate::service::issue_tickets_from_message(payload, &repository, |ticket_id, token| {
+            crate::service::issue_tickets_from_message(payload, "corr-1", &repository, |ticket_id, token| {
                 uploaded
                     .lock()
                     .unwrap()
@@ -395,7 +395,7 @@ mod tests {
         assert!(persisted.iter().all(|ticket| ticket.status == "UNSCANNED"));
 
         let (_, replayed) =
-            crate::service::issue_tickets_from_message(payload, &repository, |_, _| async {
+            crate::service::issue_tickets_from_message(payload, "corr-1", &repository, |_, _| async {
                 panic!("a redelivered order must reuse its existing QR codes");
             })
             .await
@@ -418,6 +418,7 @@ mod tests {
 
         // Event envelope
         assert_eq!(queued["eventId"], event_id.to_string());
+        assert_eq!(queued["correlationId"], "corr-1");
         assert_eq!(queued["type"], "TICKETS_ISSUED");
         assert_eq!(queued["version"], 1);
         assert_eq!(queued["producer"], "tickets");
