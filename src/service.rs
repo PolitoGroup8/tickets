@@ -1,5 +1,5 @@
 use crate::{
-    domain::{EventSnapshot, NewTicket, OrderMessage, PaidOrder, TicketStatus},
+    domain::{CustomerId, EventSnapshot, NewTicket, OrderMessage, PaidOrder, TicketStatus},
     repository::{Order, StoreError, TicketRepository, TicketTransaction},
     store::PgTickets,
 };
@@ -99,10 +99,12 @@ async fn load_existing_tickets(
     repository: &PgTickets,
     order: &Order,
 ) -> Result<Vec<NewTicket>, StoreError> {
+    let customer_id =
+        CustomerId::try_from(order.customer_id.clone()).map_err(|_| StoreError::OrderInvalid)?;
+
     let stored = repository
-        .find_by_order_id(&order.order_id)
-        .await?
-        .unwrap_or_default();
+        .find_by_order_id(&customer_id, &order.order_id, 100, None)
+        .await?;
 
     let mut expected_seats: Vec<_> = order.lines.iter().map(|line| &line.seat_id).collect();
     let mut stored_seats: Vec<_> = stored.iter().map(|ticket| &ticket.seat_id).collect();

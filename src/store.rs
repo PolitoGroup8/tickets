@@ -2,8 +2,12 @@ use async_trait::async_trait;
 use sqlx::{PgPool, Postgres, Transaction, prelude::FromRow};
 use uuid::Uuid;
 
-use crate::repository::{
-    Order, OrderLine, StoreError, TicketRecord, TicketRepository, TicketTransaction,
+use crate::{
+    domain::CustomerId,
+    repository::{
+        Order, OrderLine, ScanDenialReason, ScanRequest, ScanResult, StoreError, TicketRecord,
+        TicketRepository, TicketTransaction,
+    },
 };
 
 impl From<sqlx::Error> for StoreError {
@@ -86,46 +90,81 @@ impl PgTickets {
 impl TicketRepository for PgTickets {
     async fn begin(&self) -> Result<Box<dyn TicketTransaction>, StoreError> {
         let tx = self.pool.begin().await?;
-
         Ok(Box::new(PgTransaction { tx, meta_id: None }))
     }
 
     async fn find_by_order_id(
         &self,
+        customer_id: &CustomerId,
         order_id: &str,
-    ) -> Result<Option<Vec<TicketRecord>>, StoreError> {
-        let rows = sqlx::query_as::<_, TicketRow>(
-            r#"SELECT t.ticket_id, t.meta_id,
-                      t.sector_id, t.sector_name, t.seat_id,
-                      t.seat_label, t.seat_row, t.seat_number,
-                      to_char(t.issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS issued_at,
-                      t.status
-               FROM ticket t
-               JOIN ticket_meta tm ON tm.ticket_meta_id = t.meta_id
-               WHERE tm.order_id = $1"#,
-        )
-        .bind(order_id)
-        .fetch_all(&self.pool)
-        .await?;
+        limit: i32,
+        cursor: Option<&str>,
+    ) -> Result<Vec<TicketRecord>, StoreError> {
+        let rows = if let Some(cursor_id) = cursor {
+            // Query with cursor: fetch tickets with ID greater than the cursor
+            sqlx::query_as::<_, TicketRow>(
+                r#"SELECT t.ticket_id, t.meta_id,
+                          t.sector_id, t.sector_name, t.seat_id,
+                          t.seat_label, t.seat_row, t.seat_number,
+                          to_char(t.issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS issued_at,
+                          t.status
+                   FROM ticket t
+                   JOIN ticket_meta tm ON tm.ticket_meta_id = t.meta_id
+                   WHERE tm.order_id = $1 
+                     AND tm.customer_id = $2
+                     AND t.ticket_id > $3::UUID
+                   ORDER BY t.ticket_id ASC
+                   LIMIT $4"#,
+            )
+            .bind(order_id)
+            .bind(customer_id.as_str())
+            .bind(cursor_id) // Bind the cursor (UUID string)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            // Query without cursor: fetch from the beginning
+            sqlx::query_as::<_, TicketRow>(
+                r#"SELECT t.ticket_id, t.meta_id,
+                          t.sector_id, t.sector_name, t.seat_id,
+                          t.seat_label, t.seat_row, t.seat_number,
+                          to_char(t.issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS issued_at,
+                          t.status
+                   FROM ticket t
+                   JOIN ticket_meta tm ON tm.ticket_meta_id = t.meta_id
+                   WHERE tm.order_id = $1 
+                     AND tm.customer_id = $2
+                   ORDER BY t.ticket_id ASC
+                   LIMIT $3"#,
+            )
+            .bind(order_id)
+            .bind(customer_id.as_str())
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?
+        };
 
-        if rows.is_empty() {
-            return Ok(None);
-        }
-
-        Ok(Some(rows.into_iter().map(TicketRecord::from).collect()))
+        Ok(rows.into_iter().map(TicketRecord::from).collect())
     }
 
-    async fn find_by_ticket_id(&self, ticket_id: &str) -> Result<Option<TicketRecord>, StoreError> {
+    async fn find_by_ticket_id(
+        &self,
+        customer_id: &CustomerId,
+        ticket_id: &str,
+    ) -> Result<Option<TicketRecord>, StoreError> {
         let row = sqlx::query_as::<_, TicketRow>(
             r#"SELECT ticket_id, meta_id,
                       sector_id, sector_name, seat_id,
                       seat_label, seat_row, seat_number,
                       to_char(issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS issued_at,
                       status
-               FROM ticket
-               WHERE ticket_id = $1::UUID"#,
+               FROM ticket t
+               JOIN ticket_meta tm ON tm.ticket_meta_id = t.meta_id
+               WHERE t.ticket_id = $1::UUID
+                 AND tm.customer_id = $2"#,
         )
         .bind(ticket_id)
+        .bind(customer_id.as_str())
         .fetch_optional(&self.pool)
         .await?;
 
@@ -135,7 +174,7 @@ impl TicketRepository for PgTickets {
     async fn find_pending_tickets_issued(
         &self,
         order_id: &str,
-    ) -> Result<Option<(Uuid, serde_json::Value)>, StoreError> {
+    ) -> Result<Option<(uuid::Uuid, serde_json::Value)>, StoreError> {
         let event = sqlx::query_as(
             "SELECT o.event_id, o.payload
          FROM ticket_outbox o
@@ -149,7 +188,7 @@ impl TicketRepository for PgTickets {
         Ok(event)
     }
 
-    async fn mark_tickets_issued_published(&self, event_id: Uuid) -> Result<(), StoreError> {
+    async fn mark_tickets_issued_published(&self, event_id: uuid::Uuid) -> Result<(), StoreError> {
         sqlx::query(
             "UPDATE ticket_outbox SET published_at = now()
          WHERE event_id = $1 AND published_at IS NULL",
@@ -159,6 +198,18 @@ impl TicketRepository for PgTickets {
         .await?;
 
         Ok(())
+    }
+
+    // This is a stub
+    async fn scan_ticket(
+        &self,
+        ticket_id: &str,
+        scan_request: &ScanRequest,
+        staff_id: &CustomerId,
+    ) -> Result<ScanResult, StoreError> {
+        Ok(ScanResult::Denied {
+            reason: ScanDenialReason::InvalidCredential,
+        })
     }
 }
 
@@ -304,17 +355,19 @@ mod tests {
 
         tx.commit().await.unwrap();
 
+        let customer_id =
+            CustomerId::try_from(order.customer_id.clone()).expect("Invalid customer ID");
+
         let tickets = repository
-            .find_by_order_id(&order.order_id)
+            .find_by_order_id(&customer_id, &order.order_id, 100, None)
             .await
-            .unwrap()
             .expect("Tickets not found");
 
         assert_eq!(tickets.len(), 1);
         assert_eq!(tickets[0].seat_label, "A1");
 
         let ticket = repository
-            .find_by_ticket_id(&tickets[0].ticket_id)
+            .find_by_ticket_id(&customer_id, &tickets[0].ticket_id)
             .await
             .unwrap();
 
@@ -343,13 +396,16 @@ mod tests {
             .unwrap();
         let repository = PgTickets::new(pool);
 
+        let customer_id =
+            CustomerId::try_from(String::from("customer-xxx")).expect("Invalid customer ID");
+
         // The migrations did not run: the table does not exist, and trying again is useless
-        let missing_table = repository.find_by_order_id("order-1").await.err().unwrap();
+        let missing_table = repository.find_by_order_id(&customer_id, "order-1", 100, None).await.err().unwrap();
         assert!(!missing_table.is_temporary(), "{missing_table}");
 
         db.stop().await.unwrap();
 
-        let unreachable = repository.find_by_order_id("order-1").await.err().unwrap();
+        let unreachable = repository.find_by_order_id(&customer_id, "order-1", 100, None).await.err().unwrap();
         assert!(unreachable.is_temporary(), "{unreachable}");
     }
 
@@ -397,32 +453,41 @@ mod tests {
             }
         }"#;
 
-        let failed =
-            crate::service::issue_tickets_from_message(payload, "corr-1", &repository, |_, _| async {
-                Err(StoreError::Failed("QR upload failed".into()))
-            })
-            .await;
+        let customer_id =
+            CustomerId::try_from(String::from("customer_test")).expect("Invalid customer ID");
+
+        let failed = crate::service::issue_tickets_from_message(
+            payload,
+            "corr-1",
+            &repository,
+            |_, _| async { Err(StoreError::Failed("QR upload failed".into())) },
+        )
+        .await;
 
         assert!(failed.is_err());
         assert!(
             repository
-                .find_by_order_id("ordine_test")
+                .find_by_order_id(&customer_id, "ordine_test", 100, None)
                 .await
                 .unwrap()
-                .is_none()
+                .is_empty()
         );
 
         let uploaded = std::sync::Mutex::new(Vec::new());
-        let (_, generated) =
-            crate::service::issue_tickets_from_message(payload, "corr-1", &repository, |ticket_id, token| {
+        let (_, generated) = crate::service::issue_tickets_from_message(
+            payload,
+            "corr-1",
+            &repository,
+            |ticket_id, token| {
                 uploaded
                     .lock()
                     .unwrap()
                     .push((ticket_id, Sha256::digest(token.as_bytes())));
                 std::future::ready(Ok(()))
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await
+        .unwrap();
 
         assert_eq!(generated.len(), 2);
         let uploaded = uploaded.into_inner().unwrap();
@@ -440,22 +505,27 @@ mod tests {
             assert_eq!(stored_hash.as_slice(), &expected_hash[..]);
         }
 
+        
+
         let persisted = repository
-            .find_by_order_id("ordine_test")
+            .find_by_order_id(&customer_id, "ordine_test", 100, None)
             .await
-            .unwrap()
             .expect("OrderPaid must persist tickets");
 
         assert_eq!(persisted.len(), 2);
         assert_eq!(persisted[0].meta_id, persisted[1].meta_id);
         assert!(persisted.iter().all(|ticket| ticket.status == "UNSCANNED"));
 
-        let (_, replayed) =
-            crate::service::issue_tickets_from_message(payload, "corr-1", &repository, |_, _| async {
+        let (_, replayed) = crate::service::issue_tickets_from_message(
+            payload,
+            "corr-1",
+            &repository,
+            |_, _| async {
                 panic!("a redelivered order must reuse its existing QR codes");
-            })
-            .await
-            .expect("a redelivered order must return its existing tickets");
+            },
+        )
+        .await
+        .expect("a redelivered order must return its existing tickets");
 
         assert_eq!(replayed.len(), generated.len());
         for original in &generated {
