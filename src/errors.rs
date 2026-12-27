@@ -26,7 +26,10 @@ pub enum AppError {
     Invalid(String),
     /// Some fields of the body are not valid: a 422 with one entry of `errors` for each.
     InvalidFields(Vec<FieldError>),
-    /// Any other status, for example 405 or 415: the problem type stays `about:blank`.
+    /// The request has no valid access token: a 401, with `WWW-Authenticate: Bearer`.
+    Unauthorized(String),
+    /// The caller has a valid token, but not the role that the operation needs: a 403.
+    Forbidden(String),
     Other(StatusCode, String),
 }
 
@@ -80,6 +83,8 @@ impl IntoResponse for AppError {
             AppError::NotFound(d) => (StatusCode::NOT_FOUND, Some(("not-found", "Not found")), d),
             AppError::Conflict(d) => (StatusCode::CONFLICT, Some(("conflict", "Conflict")), d),
             AppError::Invalid(d) => (StatusCode::UNPROCESSABLE_ENTITY, Some(("validation", "Validation failed")), d),
+            AppError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, Some(("unauthorized", "Unauthorized")), String::new()),
+            AppError::Forbidden(_) => (StatusCode::FORBIDDEN, Some(("forbidden", "Forbidden")), String::new()),
             AppError::Other(status, d) => (status, None, d),
             AppError::InvalidFields(_) => unreachable!("answered above"),
         };
