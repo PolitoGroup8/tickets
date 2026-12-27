@@ -3,8 +3,10 @@ use serde_json::{Value, json};
 
 use crate::domain::{EventSnapshot, NewTicket};
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tickets_issued_event<'a>(
     event_id: &str,
+    correlation_id: &str,
     occurred_at: DateTime<Utc>,
     order_id: &str,
     customer_email: &str,
@@ -42,6 +44,7 @@ pub(crate) fn tickets_issued_event<'a>(
 
     json!({
         "eventId": event_id,
+        "correlationId": correlation_id,
         "type": "TICKETS_ISSUED",
         "version": 1,
         "producer": "tickets",
@@ -94,6 +97,7 @@ use super::*;
 
         let event = tickets_issued_event(
             "event-1",
+            "corr-1",
             occurred_at,
             "order-1",
             "customer@example.test",
@@ -106,6 +110,7 @@ use super::*;
             event,
             json!({
                 "eventId": "event-1",
+                "correlationId": "corr-1",
                 "type": "TICKETS_ISSUED",
                 "version": 1,
                 "producer": "tickets",
@@ -154,6 +159,7 @@ use super::*;
 
         let event = tickets_issued_event(
             "event-1",
+            "corr-1",
             occurred_at,
             "order-1",
             "customer@example.test",

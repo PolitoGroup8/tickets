@@ -5,7 +5,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::repository::StoreError;
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventInfo {
+    pub event_title: String,
+    pub starts_at: String, // DateTime formatted as ISO 8601 string
+    pub venue_name: String,
+}
+
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Clone)]
 pub enum TicketStatus {
     #[serde(rename = "not_scanned")]
     Unscanned,
@@ -77,4 +85,26 @@ pub(crate) struct EventSnapshot {
     pub(crate) starts_at: DateTime<Utc>,
     pub(crate) venue_name: String,
     pub(crate) venue_city: String,
+}
+
+pub struct CustomerId(String);
+
+impl CustomerId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for CustomerId {
+    type Error = String;
+
+    fn try_from(subject: String) -> Result<CustomerId, String> {
+        if subject.trim().is_empty() {
+            return Err("must not be blank".to_string());
+        }
+        if subject.chars().count() > 255 {
+            return Err("must have at most 255 characters".to_string());
+        }
+        Ok(CustomerId(subject))
+    }
 }

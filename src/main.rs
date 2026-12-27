@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use axum::{Json, Router, extract::State, routing::get};
 use serde_json::json;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, Pool, Postgres, postgres::PgPoolOptions};
 
-use crate::store::PgTickets;
+use crate::{repository::TicketRepository, service::TicketService, store::PgTickets};
 
+mod auth;
 mod config;
+mod correlation;
 mod db;
 mod domain;
 mod errors;
@@ -17,8 +19,15 @@ mod store;
 mod qr;
 mod storage;
 mod events;
+mod tickets;
 
 // psql -h localhost -p 5432 -U user -d TICKETS
+
+pub struct AppState {
+    pub auth: auth::Verifier,
+    pub pool: Pool<Postgres>,
+    pub tickets: TicketService,
+}
 
 #[tokio::main]
 async fn main() {
@@ -64,15 +73,17 @@ async fn main() {
         eprint!("Cannot connect to RabbitMQ: {err}");
         std::process::exit(1);
     });
-    print!("Connected to RabbitMQ");
+    tracing::info!("Connected to RabbitMQ");
 
-    tokio::spawn(async move {
-        if let Err(err) = rabbitmq::consume_queue_message(&rabbitmq_connection, consumer_repository).await {
-            eprintln!("RabbitMQ consumer stopped: {err}");
-        }
-    });
+    tokio::spawn(rabbitmq::run_consumer(
+        rabbitmq_connection,
+        consumer_repository,
+    ));
 
-    let app = Router::new().route("/health", get(health)).with_state(pool);
+    let app = Router::new()
+        .route("/health", get(health))
+        .layer(axum::middleware::from_fn(correlation::middleware))
+        .with_state(app_state(&cfg, pool));
 
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], cfg.port));
     let listener = tokio::net::TcpListener::bind(addr)
@@ -83,8 +94,34 @@ async fn main() {
 
 }
 
-async fn health(State(pool): State<sqlx::PgPool>) -> Json<serde_json::Value> {
-    match db::db_health(&pool).await {
+/// The services, built on the adapters of PostgreSQL, and the keys of the issuer of the tokens.
+fn app_state(cfg: &config::Config, pool: PgPool) -> Arc<AppState> {
+    app_state_with_keys(cfg, pool, Arc::new(auth::Jwks::new(&cfg.issuer)))
+}
+
+/// The same, with the keys given: the tests give their own.
+fn app_state_with_keys(
+    cfg: &config::Config,
+    pool: PgPool,
+    keys: Arc<dyn auth::KeySource>,
+) -> Arc<AppState> {
+    // The services receive their ports already built (L15, slide 27): the adapters of
+    // store.rs for the repositories, the seat-stream for the changes of the seats, and the
+    // clock.
+    let tickets: Arc<dyn TicketRepository> = Arc::new(store::PgTickets::new(pool.clone()));
+    Arc::new(AppState {      
+        pool: pool.clone(),  
+        tickets: TicketService::new(tickets),
+        auth: auth::Verifier {
+            keys,
+            issuer: cfg.issuer.clone(),
+            audience: cfg.audience.clone(),
+        },
+    })
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    match db::db_health(&state.pool).await {
         Ok(()) => Json(json!({ "status": "UP" })),
         Err(_) => Json(json!({ "status": "DOWN" })),
     }

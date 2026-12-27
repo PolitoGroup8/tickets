@@ -1,11 +1,25 @@
 use crate::{
-    domain::{EventSnapshot, NewTicket, OrderMessage, PaidOrder, TicketStatus},
+    domain::{CustomerId, EventSnapshot, NewTicket, OrderMessage, PaidOrder, TicketStatus},
     repository::{Order, StoreError, TicketRepository, TicketTransaction},
     store::PgTickets,
 };
 use sha2::{Digest, Sha256};
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 use uuid::Uuid;
+
+pub struct TicketService {
+    pub repository: Arc<dyn TicketRepository>
+}
+
+impl TicketService {
+    pub fn new(
+        repository: Arc<dyn TicketRepository>,
+    ) -> TicketService {
+        TicketService {
+            repository
+        }
+    }
+}
 
 struct TicketCredential {
     token: Uuid,
@@ -26,6 +40,7 @@ struct IssuedTicket {
 
 pub(crate) async fn issue_tickets<Fut>(
     paid_order: PaidOrder,
+    correlation_id: &str,
     repository: &PgTickets,
     upload_qr: impl Fn(String, Uuid) -> Fut,
 ) -> Result<Vec<NewTicket>, StoreError>
@@ -81,6 +96,7 @@ where
 
     let event = crate::events::tickets_issued_event(
         &event_id.to_string(),
+        correlation_id,
         chrono::Utc::now(),
         &order.order_id,
         &order.customer_email,
@@ -97,10 +113,12 @@ async fn load_existing_tickets(
     repository: &PgTickets,
     order: &Order,
 ) -> Result<Vec<NewTicket>, StoreError> {
+    let customer_id =
+        CustomerId::try_from(order.customer_id.clone()).map_err(|_| StoreError::OrderInvalid)?;
+
     let stored = repository
-        .find_by_order_id(&order.order_id)
-        .await?
-        .unwrap_or_default();
+        .find_by_order_id(&customer_id, &order.order_id, 100, None)
+        .await?;
 
     let mut expected_seats: Vec<_> = order.lines.iter().map(|line| &line.seat_id).collect();
     let mut stored_seats: Vec<_> = stored.iter().map(|ticket| &ticket.seat_id).collect();
@@ -118,6 +136,7 @@ async fn load_existing_tickets(
 
 pub(crate) async fn issue_tickets_from_message<Fut>(
     body: &[u8],
+    correlation_id: &str,
     repository: &PgTickets,
     upload_qr: impl Fn(String, Uuid) -> Fut,
 ) -> Result<(String, Vec<NewTicket>), Box<dyn std::error::Error + Send + Sync>>
@@ -127,7 +146,7 @@ where
     let OrderMessage::OrderPaid { data } = serde_json::from_slice(body)?;
 
     let order_id = data.order_id.clone();
-    let tickets = issue_tickets(data, repository, upload_qr).await?;
+    let tickets = issue_tickets(data, correlation_id, repository, upload_qr).await?;
     Ok((order_id, tickets))
 }
 

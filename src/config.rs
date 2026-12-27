@@ -1,6 +1,8 @@
 pub struct Config {
     pub port: u16,
     pub database_url: String,
+    pub issuer: String,
+    pub audience: String,
 }
 
 impl Config {
@@ -32,6 +34,11 @@ impl Config {
             db_user, db_password, db_host, db_port, db_name
         );
 
-        Ok(Config { port, database_url })
+        let issuer = std::env::var("TICKETS_ISSUER")
+            .map_err(|_| "TICKETS_ISSUER is not set.".to_string())?;
+        let audience = std::env::var("TICKETS_AUDIENCE")
+            .map_err(|_| "TICKETS_AUDIENCE is not set.".to_string())?;
+
+        Ok(Config { port, database_url, issuer, audience })
     }
 }
