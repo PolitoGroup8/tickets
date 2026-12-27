@@ -220,9 +220,9 @@ impl FromRequestParts<Arc<AppState>> for Customer {
     ) -> Result<Customer, AppError> {
         let caller = Caller::from_request_parts(parts, app).await?;
 
-        if !caller.roles.iter().any(|r| r == "customer") {
+        if !caller.roles.iter().any(|r| r == "CUSTOMER") {
             return Err(AppError::Forbidden(format!(
-                "{} has no role customer",
+                "{} has no role CUSTOMER",
                 caller.subject
             )));
         }
@@ -240,9 +240,9 @@ impl FromRequestParts<Arc<AppState>> for GateStaff {
     ) -> Result<GateStaff, AppError> {
         let caller = Caller::from_request_parts(parts, app).await?;
 
-        if !caller.roles.iter().any(|r| r == "staff") {
+        if !caller.roles.iter().any(|r| r == "GATE_STAFF") {
             return Err(AppError::Forbidden(format!(
-                "{} has no role staff",
+                "{} has no role GATE_STAFF",
                 caller.subject
             )));
         }

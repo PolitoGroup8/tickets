@@ -200,16 +200,16 @@ impl TicketRepository for PgTickets {
         Ok(())
     }
 
-    // This is a stub
     async fn scan_ticket(
         &self,
         ticket_id: &str,
         scan_request: &ScanRequest,
         staff_id: &CustomerId,
     ) -> Result<ScanResult, StoreError> {
-        Ok(ScanResult::Denied {
-            reason: ScanDenialReason::InvalidCredential,
-        })
+        todo!("scan_tickets is a stub");
+        //Ok(ScanResult::Denied {
+        //  reason: ScanDenialReason::InvalidCredential,
+        //})
     }
 }
 

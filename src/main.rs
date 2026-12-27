@@ -4,7 +4,7 @@ use axum::{Json, Router, extract::State, routing::get};
 use serde_json::json;
 use sqlx::{PgPool, Pool, Postgres, postgres::PgPoolOptions};
 
-use crate::store::PgTickets;
+use crate::{repository::TicketRepository, service::TicketService, store::PgTickets};
 
 mod auth;
 mod config;
@@ -25,7 +25,8 @@ mod tickets;
 
 pub struct AppState {
     pub auth: auth::Verifier,
-    pub pool: Pool<Postgres>
+    pub pool: Pool<Postgres>,
+    pub tickets: TicketService,
 }
 
 #[tokio::main]
@@ -107,8 +108,10 @@ fn app_state_with_keys(
     // The services receive their ports already built (L15, slide 27): the adapters of
     // store.rs for the repositories, the seat-stream for the changes of the seats, and the
     // clock.
+    let tickets: Arc<dyn TicketRepository> = Arc::new(store::PgTickets::new(pool.clone()));
     Arc::new(AppState {      
         pool: pool.clone(),  
+        tickets: TicketService::new(tickets),
         auth: auth::Verifier {
             keys,
             issuer: cfg.issuer.clone(),

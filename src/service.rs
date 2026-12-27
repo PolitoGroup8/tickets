@@ -4,8 +4,22 @@ use crate::{
     store::PgTickets,
 };
 use sha2::{Digest, Sha256};
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 use uuid::Uuid;
+
+pub struct TicketService {
+    pub repository: Arc<dyn TicketRepository>
+}
+
+impl TicketService {
+    pub fn new(
+        repository: Arc<dyn TicketRepository>,
+    ) -> TicketService {
+        TicketService {
+            repository
+        }
+    }
+}
 
 struct TicketCredential {
     token: Uuid,
